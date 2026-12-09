@@ -1,0 +1,6 @@
+# GUI (Qt 6 widgets + QtMultimedia for the player)
+PySide6-Essentials>=6.12,<7
+PySide6-Addons>=6.12,<7
+# Decodes finished clips the same way Unsloth's trainer does, to check them
+av>=19
+numpy>=2

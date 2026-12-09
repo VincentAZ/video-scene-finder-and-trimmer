@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a3242"/>
+      <stop offset="1" stop-color="#151920"/>
+    </linearGradient>
+    <linearGradient id="pick" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5eeaa8"/>
+      <stop offset="1" stop-color="#25b072"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9cc9ff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#4c9ffe" stop-opacity="0.25"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#bg)"/>
+  <rect x="17" y="17" width="222" height="222" rx="51" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+
+  <!-- film strip -->
+  <rect x="34" y="70" width="188" height="96" rx="12" fill="#323a4a"/>
+  <g fill="#1a1e26">
+    <rect x="44" y="78" width="12" height="10" rx="2.5"/><rect x="64" y="78" width="12" height="10" rx="2.5"/>
+    <rect x="44" y="148" width="12" height="10" rx="2.5"/><rect x="64" y="148" width="12" height="10" rx="2.5"/>
+    <rect x="180" y="78" width="12" height="10" rx="2.5"/><rect x="200" y="78" width="12" height="10" rx="2.5"/>
+    <rect x="180" y="148" width="12" height="10" rx="2.5"/><rect x="200" y="148" width="12" height="10" rx="2.5"/>
+  </g>
+
+  <!-- the found scene, trimmed out -->
+  <rect x="92" y="70" width="72" height="96" fill="url(#pick)"/>
+  <path d="M117 100 l26 18 l-26 18 z" fill="#123826"/>
+  <rect x="84" y="54" width="10" height="128" rx="5" fill="#f2f4f7"/>
+  <rect x="162" y="54" width="10" height="128" rx="5" fill="#f2f4f7"/>
+
+  <!-- magnifier -->
+  <line x1="196" y1="196" x2="222" y2="222" stroke="#f2f4f7" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="172" cy="172" r="32" fill="#151920"/>
+  <circle cx="172" cy="172" r="32" fill="url(#lens)" stroke="#f2f4f7" stroke-width="10"/>
+</svg>

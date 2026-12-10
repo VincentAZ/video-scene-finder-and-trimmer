@@ -103,7 +103,7 @@ the line above the caption shows the result of Unsloth's checks, and <b>AI capti
 | Minimum confidence | 70 % | A frame counts as a match only when the model is at least this sure. |
 | Clips per scene | All | A scene becomes back-to-back clips, because only the first 0.92 s of each one trains. Set a number to keep that many, spread evenly across the scene. |
 | Gap between clips | 0 s | Leave this much of the scene unused between clips, for more variety and fewer near-duplicates. |
-| Clip shape | from the first video | The training canvas, one per dataset folder: 16:9 → 1344×768, 9:16 → 768×1344, 1:1 → 768×768, 4:3, 3:4, 3:2, 2:3, 21:9 → 1536×672. |
+| Clip shape | from the first video | The training canvas, one per output folder: 16:9 → 1344×768, 9:16 → 768×1344, 1:1 → 768×768, 4:3, 3:4, 3:2, 2:3, 21:9 → 1536×672. |
 | Skip sound below | −60 dB | Stretches whose sound never gets louder than this are skipped. Unsloth itself refuses clips below −80 dB. |
 | Captions | Scene description | Use the description as every caption, or have the model write one per clip. |
 | Caption prefix | empty | Put in front of every caption, such as a trigger word. |
@@ -122,7 +122,7 @@ mirrors them, and every clip is checked against them again after it is written.
 | Cover-crops every clip onto **one canvas** with a 768 px short edge, taken from the **first** clip | Clips are written at exactly that canvas (16:9 gives 1344×768), so every clip has the same shape and what you see is what trains. The dashed frame on the player shows the crop. |
 | Warns about clips longer than 1.05 × 0.92 s | 23 frames is 0.958 s, under that limit. |
 | Reads a caption from a `.txt` beside each clip | Writes one for every clip. |
-| Reads clips from the top level of one folder | Keeps the dataset folder flat. The app's own state lives in a hidden `.scenetrim` folder that Unsloth ignores. |
+| Reads clips from the top level of one folder | Keeps the output folder flat. The app's own state lives in a hidden `.scenetrim` folder that Unsloth ignores. |
 
 > **Why 23 frames and not 22?** Unsloth reads a little more audio (0.925 s) than 22 frames last
 > (0.917 s). The extra frame makes sure the sound covers the whole window. It is never trained on.

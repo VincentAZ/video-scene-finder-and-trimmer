@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -125,6 +126,11 @@ class Project:
     def state_file(self) -> Path:
         return self.state_dir / "project.json"
 
+    @property
+    def has_state(self) -> bool:
+        """True when this folder already holds a saved project."""
+        return self.state_file.is_file()
+
     def clip_path(self, clip: Clip | str) -> Path:
         return self.dataset_dir / (clip if isinstance(clip, str) else clip.file)
 
@@ -227,6 +233,36 @@ class Project:
             source = Source(id=trim.source_slug(resolved), path=resolved)
             self.sources[source.id] = source
             return source, True
+
+    def adopt(self, other: "Project") -> None:
+        """Start this folder with another project's videos, settings and analysis cache.
+
+        Used when the output folder is pointed at a folder without a project of its own: the list
+        of originals and the search settings follow the user there. Clips, matched scenes and the
+        record of finished searches stay behind, because nothing has been cut into this folder yet.
+        """
+        with other.lock:
+            settings = dict(other.settings)
+            sources = [
+                Source(id=s.id, path=s.path, info=s.info, error=s.error,
+                       cuts=list(s.cuts) if s.cuts is not None else None, cuts_stamp=s.cuts_stamp)
+                for s in other.sources.values()
+            ]  # fmt: skip
+        with self.lock:
+            self.settings = settings
+            for source in sources:
+                if source.id in self.sources:
+                    continue
+                self.sources[source.id] = source
+                for path_of in (Project.source_thumb, Project.envelope_path, Project.verdicts_path):
+                    old, new = path_of(other, source.id), path_of(self, source.id)
+                    try:
+                        if old.is_file() and not new.exists():
+                            new.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(old, new)
+                    except OSError:
+                        pass  # it is only a cache: the next search rebuilds what is missing
+            self.reconcile()  # clips of these videos that already lie in the folder belong to them
 
     def remove_source(self, source_id: str, delete_clips: bool) -> None:
         with self.lock:

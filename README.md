@@ -28,8 +28,11 @@
   a clip, delete the bad ones, fix a caption, or cut one by hand from any frame with <kbd>C</kbd>.
 - **Writes captions.** A `.txt` beside each clip: your description, or a caption the model writes per clip,
   with an optional trigger word in front.
-- **Picks up where it stopped.** The model's answers are cached, so a stopped search resumes, and repeating
-  a search with a different confidence or clip limit reuses what the model already said.
+- **Runs unattended.** Press **All videos** and walk away: the computer is kept awake, a video that fails is
+  skipped and marked, and if LM Studio's server stops it is started again once.
+- **Picks up where it stopped.** If a run is stopped, the app is closed or it crashes, pressing **All videos**
+  again carries on with the videos that are left. The model's answers are cached, so repeating a search with a
+  different confidence or clip limit reuses what the model already said.
 
 ## Requirements
 
@@ -62,18 +65,21 @@ To start it from the app grid, the desktop or the dock:
 
 ## Using it
 
-1. **Dataset folder** (top bar). Where clips and captions are written. Defaults to
-   `~/Videos/minimax-h3-clips`; use one folder per training run.
+1. **Output folder** (top bar). Where clips and captions are written. Type or paste any path and press
+   <kbd>Enter</kbd> (it is created if needed), or use **Browse…**. Defaults to `~/Videos/minimax-h3-clips`; use
+   one folder per training run. A new folder starts with your current videos and settings; a folder that
+   already holds clips from this app opens as it was left.
 2. **Add videos** or **Add folder**, or drop files on the window. Originals are only ever read.
 3. **Scene description.** Say what should be on screen: *a red-haired girl*, *people in a park*,
    *a dog running on a beach*. Concrete, visible things work best.
 4. **Vision model.** Every model in the LM Studio models folder is listed. Text-only models are greyed
    out because they cannot look at frames.
-5. **Find & trim** the selected video, or **All videos**. Watch the log to see what the model answers.
+5. **Find & trim** the selected video, or **All videos**. Watch the log to see what the model answers, or
+   leave it running and come back later.
 6. **Review.** Click an original on the left: green on the timeline is a matched scene, blue a clip, and the
    grid shows the clips. Click a clip to loop it, press <kbd>Delete</kbd> to send it to the trash, edit its
    caption underneath, or scrub to any frame and press **Clip from here** (<kbd>C</kbd>).
-7. **Train.** Point Unsloth Studio's MiniMax-H3 trainer at the dataset folder.
+7. **Train.** Point Unsloth Studio's MiniMax-H3 trainer at the output folder.
 
 <p align="center">
   <img src="docs/screenshot-clip.png" alt="A trimmed clip selected in the grid and looping in the player at frame 21 of 23, with a note that Unsloth trains the first 22 frames. Its position is highlighted on the timeline, the line above the caption says it passes Unsloth's checks (22 of 22 frames at 24 fps, 1344×768, 0.925 s of audio), and the caption box holds a paragraph the model wrote about the clip.">
@@ -168,7 +174,7 @@ longer interval between checked frames is faster; a shorter interval catches bri
 If something else unloads the model halfway through a search (another app, or choosing a different model in
 LM Studio's chat window), the app loads it again and carries on.
 
-## The dataset folder
+## The output folder
 
 ```text
 ~/Videos/minimax-h3-clips/
@@ -208,7 +214,8 @@ file manager is fine: the app notices the next time its window is focused.
 | `scenetrim/trim.py` | Laying clip windows inside scenes and exporting them |
 | `scenetrim/lmstudio.py` | The models folder, LM Studio's server, loading and asking a vision model |
 | `scenetrim/pipeline.py` | One video from analysis to captioned clips |
-| `scenetrim/project.py` | The dataset folder and its saved state |
+| `scenetrim/project.py` | The output folder and its saved state |
+| `scenetrim/awake.py` | Keeps the computer awake during a search |
 | `scenetrim/ui/` | The PySide6 window: player, timeline, lists, workers |
 
 ## Status

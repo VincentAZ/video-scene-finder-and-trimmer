@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, h3rules, media, pipeline, trim
+from ..awake import KeepAwake
 from ..lmstudio import DEFAULT_MODELS_DIR, DEFAULT_URL, LMStudio, ModelEntry, VisionSession
 from ..project import Clip, Project, Source
 from . import theme
@@ -141,6 +142,8 @@ class MainWindow(QMainWindow):
         self.scan_stage: dict[str, tuple[str, float]] = {}
         self._scan_total = 0
         self._scan_done = 0
+        self.awake = KeepAwake(APP_NAME)  # no sleep while a search runs with nobody at the desk
+        self._applying_output = False
         self.threads: list = []  # keeps short-lived workers alive until they finish
         self.current_source: str = ""
         self._loading = False  # True while widgets are being filled from the project
@@ -167,17 +170,24 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(8, 8, 8, 6)
         root.setSpacing(8)
 
-        # Dataset bar
+        # Output folder bar
         bar = QHBoxLayout()
         bar.setSpacing(8)
-        bar.addWidget(_label("Dataset folder", "fieldLabel"))
-        self.dataset_label = theme.ElidedLabel("", Qt.TextElideMode.ElideMiddle)
-        self.dataset_label.setObjectName("pathLabel")
-        bar.addWidget(self.dataset_label, 1)
+        bar.addWidget(_label("Output folder", "fieldLabel"))
+        self.output_edit = QLineEdit()
+        self.output_edit.setPlaceholderText("Where the trimmed clips go, e.g. ~/Videos/my-clips")
+        self.output_edit.setToolTip(
+            "Trimmed clips and their captions are written to this folder; point Unsloth at it.\n"
+            "Type or paste any path and press Enter (it is created if it does not exist), or use Browse.\n"
+            "Your videos and settings come along to a new folder."
+        )
+        self.output_edit.returnPressed.connect(self._output_typed)
+        self.output_edit.installEventFilter(self)
+        bar.addWidget(self.output_edit, 1)
         self.dataset_summary = _label("", "subtle")
         bar.addWidget(self.dataset_summary)
-        change = QPushButton("Change…")
-        change.setToolTip("Trimmed clips and their captions are written to this folder. Point Unsloth at it.")
+        change = QPushButton("Browse…")
+        change.setToolTip("Choose the folder the trimmed clips are written to")
         change.clicked.connect(self.change_dataset)
         open_folder = QPushButton("Open folder")
         open_folder.clicked.connect(self.open_dataset)
@@ -436,6 +446,11 @@ class MainWindow(QMainWindow):
         self.find_selected.setMinimumHeight(34)
         self.find_selected.clicked.connect(lambda: self.start_scan(all_sources=False))
         self.find_all = QPushButton("All videos")
+        self.find_all.setToolTip(
+            "Search every video in the list, one after another, without further questions.\n"
+            "You can leave it running: the computer is kept awake, a video that fails is skipped and marked,\n"
+            "and if the run is stopped or the app is closed, pressing this again carries on where it was."
+        )
         self.find_all.setMinimumHeight(34)
         self.find_all.clicked.connect(lambda: self.start_scan(all_sources=True))
         self.stop_button = QPushButton("Stop")
@@ -481,8 +496,8 @@ class MainWindow(QMainWindow):
         self._action(file_menu, "Add videos…", self.add_files, "Ctrl+O")
         self._action(file_menu, "Add folder…", self.add_folder, "Ctrl+Shift+O")
         file_menu.addSeparator()
-        self._action(file_menu, "Change dataset folder…", self.change_dataset)
-        self._action(file_menu, "Open dataset folder", self.open_dataset)
+        self._action(file_menu, "Change output folder…", self.change_dataset)
+        self._action(file_menu, "Open output folder", self.open_dataset)
         file_menu.addSeparator()
         self._action(file_menu, "Quit", self.close, "Ctrl+Q")
         clips_menu = menu.addMenu("&Clips")
@@ -520,7 +535,8 @@ class MainWindow(QMainWindow):
     def _load_project(self) -> None:
         self._loading = True
         settings = self.project.settings
-        self.dataset_label.setText(theme.short_path(self.project.dataset_dir))
+        self.output_edit.setText(theme.short_path(self.project.dataset_dir))
+        self.output_edit.setCursorPosition(0)
         self.description.setPlainText(str(settings.get("description") or ""))
         self.interval.setValue(float(settings.get("interval") or 1.0))
         self.min_confidence.setValue(int(settings.get("min_confidence") or 0))
@@ -670,6 +686,8 @@ class MainWindow(QMainWindow):
         else:
             meta = ""
         clips = self.project.clips_of(source_id)
+        record = source.scanned
+        unfinished = bool(record) and record.get("complete") is False  # stopped, or the app went away
         if source.missing:
             status, tone = "File not found", "bad"
         elif source.error:
@@ -683,14 +701,20 @@ class MainWindow(QMainWindow):
             status, tone = "Waiting to be searched", "busy"
         elif info.unusable_reason():
             status, tone = info.unusable_label(), "warn"
+        elif record.get("failed"):
+            status, tone = str(record.get("note") or "The search failed"), "bad"
         elif clips:
             scenes = len(source.scenes)
             status = f"{len(clips)} clip{'s' if len(clips) != 1 else ''}"
-            if scenes:
+            if unfinished:
+                status += " so far · search not finished"
+            elif scenes:
                 status += f" from {scenes} scene{'s' if scenes != 1 else ''}"
-            tone = "good"
-        elif source.scanned:
-            status, tone = str(source.scanned.get("note") or "No matching scene found"), ""
+            tone = "warn" if unfinished else "good"
+        elif unfinished:
+            status, tone = "Search not finished", "warn"
+        elif record:
+            status, tone = str(record.get("note") or "No matching scene found"), ""
         else:
             status, tone = "Not searched yet", ""
         item.setData(META_ROLE, meta)
@@ -1357,8 +1381,34 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Find scenes", f"None of the selected videos can be used.\n{skipped[0].name}: {why}.")
             return
 
+        # A run that was stopped, or cut short by closing the app, carries on where it was.
+        key = pipeline.search_key(pipeline.ScanOptions.from_settings(self.project.settings), entry.rel_path, self.project.canvas)
+        states = {sid: pipeline.search_state(self.project.sources[sid], key) for sid in usable}
+        done = [sid for sid in usable if states[sid] == "done"]
+        if all_sources and done and len(done) < len(usable):
+            left = len(usable) - len(done)
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle("Find scenes")
+            box.setText(f"{len(done)} of {len(usable)} videos were already searched with these settings.")
+            box.setInformativeText(f"Carry on with the {left} that {'is' if left == 1 else 'are'} left, or search every video again?")
+            rest_button = box.addButton(f"Continue with the other {left}", QMessageBox.ButtonRole.AcceptRole)
+            again_button = box.addButton("Search all again", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(rest_button)
+            box.exec()
+            if box.clickedButton() not in (rest_button, again_button):
+                return
+            if box.clickedButton() is rest_button:
+                usable = [sid for sid in usable if states[sid] != "done"]
+        # A video whose search with these settings never finished holds part of this very result:
+        # it is done again from the cached answers, without asking.
+        redo = {sid for sid in usable if states[sid] == "partial"}
+
         replace = True
-        existing = sum(1 for sid in usable for clip in self.project.clips_of(sid) if clip.origin == "auto")
+        existing = sum(
+            1 for sid in usable if sid not in redo for clip in self.project.clips_of(sid) if clip.origin == "auto"
+        )
         if existing:
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Question)
@@ -1385,7 +1435,9 @@ class MainWindow(QMainWindow):
         self.scan_stage = {}
         self._scan_total = len(usable)
         self._scan_done = 0
-        self.scan = ScanWorker(self.project, usable, client, entry, options, bool(self.project.settings["unload_after"]))
+        self.scan = ScanWorker(
+            self.project, usable, client, entry, options, bool(self.project.settings["unload_after"]), redo
+        )
         self.scan.log.connect(self._log)
         self.scan.stage.connect(self._on_stage)
         self.scan.clipAdded.connect(self._on_clip_added)
@@ -1402,8 +1454,15 @@ class MainWindow(QMainWindow):
         self.ai_caption_button.setEnabled(False)
         self.progress.setValue(0)
         self.stage_label.setText("Starting…")
+        self._log(f"Searching {len(usable)} video(s). Clips go to {theme.short_path(self.project.dataset_dir)}.")
+        left_out = len(done) - sum(1 for sid in usable if states[sid] == "done")
+        if left_out:
+            self._log(f"{left_out} video(s) already searched with these settings are left as they are.")
         if skipped:
             self._log(f"Skipping {len(skipped)} video(s) that cannot be used (no sound, unreadable or wrong shape).")
+        if self.awake.start(f"Searching {len(usable)} video(s) for scenes"):
+            self._log("The computer is kept from going to sleep until the search is finished.")
+        self.output_edit.setEnabled(False)
         for source_id in usable:
             self._refresh_source_item(source_id)
         self.scan.start()
@@ -1468,6 +1527,8 @@ class MainWindow(QMainWindow):
         worker, self.scan = self.scan, None
         if worker is not None:
             worker.wait(5000)
+        self.awake.stop()
+        self.output_edit.setEnabled(True)
         self.scan_queue = []
         self.scan_stage = {}
         for widget in self._form_widgets:
@@ -1478,6 +1539,8 @@ class MainWindow(QMainWindow):
         self.progress.setValue(1000 if ok and not summary.startswith("Stopped") else 0)
         self.stage_label.setText(summary)
         self._log(summary)
+        if summary.startswith("Stopped"):
+            self._log("Start the search again to carry on where it stopped.")
         for source_id in self.project.sources:
             self._refresh_source_item(source_id)
         source = self.project.sources.get(self.current_source)
@@ -1495,22 +1558,98 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Find scenes", summary)
 
     # =========================================================================================
-    # Dataset folder, window events
+    # Output folder, window events
 
     def change_dataset(self) -> None:
         if self.scan is not None:
-            QMessageBox.information(self, "Dataset folder", "Stop the running search first.")
+            QMessageBox.information(self, "Output folder", "Stop the running search first.")
             return
-        start = str(self.project.dataset_dir if self.project.dataset_dir.exists() else self.project.dataset_dir.parent)
-        folder = QFileDialog.getExistingDirectory(self, "Folder for the trimmed clips", start)
-        if not folder:
+        start = self.project.dataset_dir
+        while not start.is_dir() and start != start.parent:
+            start = start.parent
+        folder = QFileDialog.getExistingDirectory(self, "Folder for the trimmed clips", str(start))
+        if folder:
+            self.set_output_folder(folder)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        if watched is getattr(self, "output_edit", None):
+            if event.type() == QEvent.Type.FocusOut:
+                # Leaving the field for another part of the app applies what was typed. Switching
+                # to another window does not: the path may be half typed, to be pasted from there.
+                if event.reason() not in (Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason):
+                    QTimer.singleShot(0, self._output_typed)  # after the focus change has settled
+            elif event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self._show_output_folder()
+        return super().eventFilter(watched, event)
+
+    def _output_typed(self) -> None:
+        """Enter was pressed in the output folder field, or the field was left."""
+        if self._applying_output:
+            return  # a message box of our own took the focus away
+        text = self.output_edit.text().strip()
+        if not text or text in (theme.short_path(self.project.dataset_dir), str(self.project.dataset_dir)):
+            self._show_output_folder()
             return
+        self.set_output_folder(text)
+
+    def _show_output_folder(self) -> None:
+        self.output_edit.setText(theme.short_path(self.project.dataset_dir))
+        self.output_edit.setCursorPosition(0)
+
+    def set_output_folder(self, folder: str) -> bool:
+        """Write clips to ``folder`` from now on. A folder without a project of its own starts with
+        the videos and settings of the current one; a folder that has one opens it."""
+        self._applying_output = True
+        try:
+            return self._set_output_folder(folder)
+        finally:
+            self._show_output_folder()
+            self._applying_output = False
+
+    def _set_output_folder(self, folder: str) -> bool:
+        if self.scan is not None:
+            QMessageBox.information(self, "Output folder", "Stop the running search first.")
+            return False
+        path = Path(folder.strip()).expanduser()
+        if not path.is_absolute():
+            path = Path.home() / path
+        path = Path(os.path.normpath(path))
+        if path == Path(os.path.normpath(self.project.dataset_dir)):
+            return True
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            if not os.access(path, os.W_OK | os.X_OK):
+                raise PermissionError("the folder cannot be written to")
+        except OSError as exc:
+            QMessageBox.warning(self, "Output folder", f"{theme.short_path(path)} cannot be used.\n{exc.strerror or exc}")
+            return False
         self._flush_caption()
         self._collect_settings()
-        self._save_project()
-        self.project = Project(folder)
-        self.store.setValue("dataset_dir", folder)
+        old = self.project
+        if old.sources or old.clips or old.has_state:
+            self._save_project()
+        new = Project(path)
+        if new.has_state:
+            message = (
+                f"Opened the project already in {theme.short_path(path)}: "
+                f"{len(new.sources)} video(s), {len(new.clips)} clip(s)."
+            )
+        else:
+            new.adopt(old)
+            message = f"Clips now go to {theme.short_path(path)}."
+            if new.sources:
+                message += f" Your {len(new.sources)} video(s) and settings came along."
+                try:
+                    new.save()
+                except OSError as exc:
+                    QMessageBox.warning(self, "Output folder", f"{theme.short_path(path)} cannot be used.\n{exc.strerror or exc}")
+                    return False
+        self.project = new
+        self.store.setValue("dataset_dir", str(path))
         self._load_project()
+        self.statusBar().showMessage(message, 10000)
+        self._log(message)
+        return True
 
     def open_dataset(self) -> None:
         self.project.dataset_dir.mkdir(parents=True, exist_ok=True)
@@ -1537,6 +1676,7 @@ class MainWindow(QMainWindow):
                 return
             self.scan.stop()
             self.scan.wait(15000)
+        self.awake.stop()
         self._flush_caption()
         self._collect_settings()
         if self.project.sources or self.project.clips or self.project.state_file.exists():

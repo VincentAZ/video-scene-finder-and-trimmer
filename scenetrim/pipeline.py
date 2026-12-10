@@ -69,6 +69,31 @@ class Events:
     def source_changed(self, source_id: str) -> None: ...
 
 
+def search_key(options: ScanOptions, model: str, canvas: tuple[int, int]) -> dict:
+    """Everything that decides which clips a search produces. Two searches with the same key over
+    the same file give the same result, which is what lets a stopped batch carry on."""
+    return {
+        "description": options.description,
+        "model": model,
+        "interval": float(options.interval),
+        "min_confidence": int(options.min_confidence),
+        "max_per_scene": int(options.max_per_scene),
+        "gap": float(options.gap),
+        "silence_db": float(options.silence_db),
+        "caption_mode": options.caption_mode,
+        "caption_prefix": options.caption_prefix,
+        "canvas": [int(canvas[0]), int(canvas[1])],
+    }
+
+
+def search_state(source: Source, key: dict) -> str:
+    """How far this exact search got on a video: "done", "partial" (started, never finished) or ""."""
+    record = source.scanned
+    if not record or source.info is None or record.get("key") != key or record.get("stamp") != source.info.stamp:
+        return ""
+    return "done" if record.get("complete") else "partial"
+
+
 @dataclass
 class ScanResult:
     scenes: int = 0
@@ -273,6 +298,26 @@ def scan_source(
     length = trim.source_seconds(info)
     threshold = max(h3rules.SILENT_PEAK, h3rules.db_to_peak(options.silence_db))
 
+    # Record that this search began, on disk, so a run that is stopped, crashes or loses power is
+    # recognised as unfinished the next time and taken up again.
+    key = search_key(options, session.entry.rel_path, canvas)
+
+    def record(checked: int, matched: int, note: str, complete: bool) -> dict:
+        return {
+            "key": key,
+            "stamp": info.stamp,
+            "complete": complete,
+            "description": options.description,
+            "model": session.entry.name,
+            "frames_checked": checked,
+            "frames_matched": matched,
+            "note": note,
+            "when": time.strftime("%Y-%m-%d %H:%M"),
+        }
+
+    source.scanned = record(0, 0, "", False)
+    project.save()
+
     # 1. Shot cuts and loudness.
     events.stage(source.id, "Reading shots and sound", 0.0)
     cuts, envelope = analyse_source(
@@ -289,7 +334,8 @@ def scan_source(
         result.note = "Silent soundtrack, cannot be used"
         events.log(f"{source.name}: skipped. Its soundtrack is silent throughout, and Unsloth refuses silent clips.")
         source.scenes = []
-        source.scanned = _scan_record(options, session, 0, 0, result.note)
+        source.scanned = record(0, 0, result.note, True)
+        project.save()
         return result
 
     # 2. Ask the model.
@@ -415,24 +461,11 @@ def scan_source(
     note = plan.skipped_text()
     if not scenes:
         note = "No matching scene found"
-    source.scanned = _scan_record(options, session, stats.frames_checked, stats.frames_matched, note)
+    source.scanned = record(stats.frames_checked, stats.frames_matched, note, True)
     result.note = note
     project.save()
     events.source_changed(source.id)
     return result
-
-
-def _scan_record(options: ScanOptions, session: VisionSession, checked: int, matched: int, note: str) -> dict:
-    return {
-        "description": options.description,
-        "model": session.entry.name,
-        "interval": options.interval,
-        "min_confidence": options.min_confidence,
-        "frames_checked": checked,
-        "frames_matched": matched,
-        "note": note,
-        "when": time.strftime("%Y-%m-%d %H:%M"),
-    }
 
 
 def manual_clip(project: Project, source: Source, start: float, options: ScanOptions) -> Clip:

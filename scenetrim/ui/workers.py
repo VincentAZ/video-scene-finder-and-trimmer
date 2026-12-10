@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable
+from dataclasses import replace
+from typing import Callable, Iterable
 
 from PySide6.QtCore import QThread, Signal
 
 from .. import pipeline
 from ..lmstudio import LMStudio, LMStudioError, LoadFailed, ModelEntry, ServerDown, VisionSession
 from ..media import CancelToken, Cancelled, MediaError
-from ..project import Clip, Project
+from ..project import Clip, Project, Source
 
 
 class ProbeWorker(QThread):
@@ -100,10 +101,14 @@ class ScanWorker(QThread):
         entry: ModelEntry,
         options: pipeline.ScanOptions,
         unload_after: bool,
+        redo: Iterable[str] = (),
     ) -> None:
         super().__init__()
         self.project = project
         self.source_ids = list(source_ids)
+        # Videos whose earlier search with these settings never finished: their half-made set of
+        # clips is replaced, whatever was chosen for the others.
+        self.redo = set(redo)
         self.client = client
         self.entry = entry
         self.options = options
@@ -112,6 +117,17 @@ class ScanWorker(QThread):
 
     def stop(self) -> None:
         self.cancel.cancel()
+
+    def _scan(self, source: Source, session: VisionSession, events: pipeline.Events) -> pipeline.ScanResult:
+        options = replace(self.options, replace_existing=True) if source.id in self.redo else self.options
+        try:
+            return pipeline.scan_source(self.project, source, session, options, self.cancel, events)
+        except ServerDown:
+            # Nobody is watching a long run: bring LM Studio's server back once before giving up.
+            self.cancel.check()
+            self.log.emit("LM Studio's server stopped answering; starting it again.")
+            self.client.ensure_server()
+            return pipeline.scan_source(self.project, source, session, options, self.cancel, events)
 
     def run(self) -> None:
         events = _Forward(self)
@@ -131,11 +147,14 @@ class ScanWorker(QThread):
                 self.sourceStarted.emit(source_id)
                 self.log.emit(f"{source.name}: searching for “{self.options.description}”.")
                 try:
-                    result = pipeline.scan_source(self.project, source, session, self.options, self.cancel, events)
+                    result = self._scan(source, session, events)
                 except (Cancelled, ServerDown, LoadFailed):
                     raise
                 except (MediaError, LMStudioError, OSError) as exc:
                     failed += 1
+                    # Kept in the record so it is still there to read when the user comes back;
+                    # not marked complete, so the next run tries this video again.
+                    source.scanned = {**source.scanned, "complete": False, "failed": True, "note": f"Failed: {exc}"}
                     self.log.emit(f"{source.name}: failed. {exc}")
                     self.sourceFinished.emit(source_id, f"Failed: {exc}")
                     continue

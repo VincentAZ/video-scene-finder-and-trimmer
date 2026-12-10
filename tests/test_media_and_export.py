@@ -143,3 +143,92 @@ def test_manual_clip(video_30, video_silent_track, tmp_path):
     with pytest.raises(media.MediaError, match="silent"):
         pipeline.manual_clip(project, mute, 1.0, pipeline.ScanOptions(description="x"))
     assert len(project.clips) == 1
+
+
+def _first_shot_session(monkeypatch):
+    """A fake model for the two-shot video: every frame before the cut at 3 s matches."""
+    asked: list[float] = []
+    real_grab = media.grab_frame
+
+    def grab(info, t, size, cancel=None, quality=4):
+        asked.append(t)
+        return real_grab(info, t, size, cancel, quality)
+
+    monkeypatch.setattr(media, "grab_frame", grab)
+    monkeypatch.setattr(pipeline, "VISION_WORKERS", 1)  # keeps asked[-1] in step with classify
+    session = FakeSession()
+    session.classify = lambda image, description: Verdict(asked[-1] < 3.0, 95, "test pattern")
+    return session
+
+
+def test_a_stopped_search_is_known_as_unfinished_and_can_be_taken_up(video_two_shots, tmp_path, monkeypatch):
+    project = Project(tmp_path / "dataset")
+    source, _ = project.add_source(video_two_shots)
+    pipeline.probe_source(project, source)
+    session = _first_shot_session(monkeypatch)
+    options = pipeline.ScanOptions(description="a test pattern")
+    key = pipeline.search_key(options, session.entry.rel_path, project.canvas)
+    assert pipeline.search_state(source, key) == ""
+
+    # Stop the search (as the Stop button, or closing the app, does) once the second clip is cut.
+    cancel = media.CancelToken()
+
+    class StopAfterTwo(pipeline.Events):
+        cut = 0
+
+        def clip_added(self, clip):
+            self.cut += 1
+            if self.cut == 2:
+                cancel.cancel()
+
+    monkeypatch.setattr(pipeline, "EXPORT_WORKERS", 1)
+    with pytest.raises(media.Cancelled):
+        pipeline.scan_source(project, source, session, options, cancel, StopAfterTwo())
+    assert len(project.clips_of(source.id)) == 2
+
+    # What is on disk says so, even to a fresh start of the app after a crash.
+    reloaded = Project(tmp_path / "dataset")
+    again = reloaded.sources[source.id]
+    assert pipeline.search_state(again, key) == "partial"
+    assert len(reloaded.clips_of(again.id)) == 2
+
+    # Taking it up again completes the set, and then the video counts as done for these settings only.
+    result = pipeline.scan_source(reloaded, again, session, options, media.CancelToken())
+    assert result.clips == 3 and len(reloaded.clips_of(again.id)) == 3
+    assert pipeline.search_state(again, key) == "done"
+    assert pipeline.search_state(Project(tmp_path / "dataset").sources[source.id], key) == "done"
+    other = pipeline.search_key(pipeline.ScanOptions(description="something else"), session.entry.rel_path, project.canvas)
+    assert pipeline.search_state(again, other) == ""
+
+
+def test_a_new_output_folder_starts_with_the_same_videos_and_settings(video_two_shots, video_30, tmp_path, monkeypatch):
+    first = Project(tmp_path / "first")
+    source, _ = first.add_source(video_two_shots)
+    extra, _ = first.add_source(video_30)
+    for item in (source, extra):
+        pipeline.probe_source(first, item)
+    first.settings.update(description="a test pattern", caption_prefix="tok", min_confidence=55)
+    session = _first_shot_session(monkeypatch)
+    options = pipeline.ScanOptions.from_settings(first.settings)
+    assert pipeline.scan_source(first, source, session, options, media.CancelToken()).clips == 3
+    first.save()
+
+    second = Project(tmp_path / "elsewhere" / "second")  # does not exist yet
+    assert not second.has_state
+    second.adopt(first)
+    second.save()
+
+    assert list(second.sources) == list(first.sources)
+    assert second.settings["description"] == "a test pattern" and second.settings["min_confidence"] == 55
+    carried = second.sources[source.id]
+    assert carried.info is not None and carried.cuts == first.sources[source.id].cuts
+    assert second.source_thumb(source.id).is_file() and second.envelope_path(source.id).is_file()
+    # Nothing has been cut into the new folder yet, and the first folder is left exactly as it was.
+    assert second.clips == [] and carried.scenes == [] and carried.scanned == {}
+    assert len(Project(tmp_path / "first").clips) == 3
+
+    # Searching there reuses the model's cached answers instead of asking again.
+    session.classify = lambda image, description: (_ for _ in ()).throw(AssertionError("asked the model again"))
+    result = pipeline.scan_source(second, carried, session, options, media.CancelToken())
+    assert result.clips == 3 and len(list((tmp_path / "elsewhere" / "second").glob("*.mp4"))) == 3
+    assert Project(tmp_path / "elsewhere" / "second").has_state

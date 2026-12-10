@@ -153,10 +153,12 @@ straddle it.
 
 ## Choosing a model
 
-Any model LM Studio can load with a vision projector works. Larger models are more accurate and slower.
-With a small 7.5B model (Gemma 4 E4B), a test search for “a dog” in a 2½-minute video gave 50 clips, of
-which 48 were right; the timeline view and <kbd>Delete</kbd> exist for the other two. Models that reason
-before answering are asked not to, when LM Studio allows it.
+Any model LM Studio can load with a vision projector should work. Larger models are more accurate and slower.
+So far it has been tested with two: Gemma 4 E4B Instruct Ultra Uncensored Heretic (7.5B, an uncensored
+community version of Google's Gemma 4 E4B, not the original) and PromptEnhancer 32B. With the 7.5B model, a
+test search for “a dog” in a 2½-minute video gave 50 clips, of which 48 were right; the timeline view and
+<kbd>Delete</kbd> exist for the other two. Models that reason before answering are asked not to, when LM
+Studio allows it.
 
 For a sense of speed: the search in the screenshots used PromptEnhancer 32B on an NVIDIA RTX PRO 6000 that
 was busy with other work at the same time. The 52-second trailer took 55 seconds, including loading the
